@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("RSSChecker")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+0e2e23ed22b4aee761d476373eb4289b3d0739ef")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+dd4ef4338611ea7bf0fe93736083b2c6be684146")]
 [assembly: System.Reflection.AssemblyProductAttribute("RSSChecker")]
 [assembly: System.Reflection.AssemblyTitleAttribute("RSSChecker")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

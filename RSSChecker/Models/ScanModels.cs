@@ -66,6 +66,42 @@ public sealed class Finding
     };
 
     public string LastDetectedDisplay => LastDetectedAt?.ToString("g") ?? "—";
+
+    [JsonIgnore]
+    public string InjectorDisplayName =>
+        string.IsNullOrWhiteSpace(DetectedTool)
+            ? Name
+            : DetectedTool.Equals(Name, StringComparison.OrdinalIgnoreCase)
+                ? Name
+                : $"{Name} ({DetectedTool})";
+
+    [JsonIgnore]
+    public string SourceDisplay =>
+        !string.IsNullOrWhiteSpace(Source)
+            ? Source
+            : !string.IsNullOrWhiteSpace(DetectionType)
+                ? DetectionType
+                : Evidences.FirstOrDefault()?.SourceType ?? (string.IsNullOrWhiteSpace(Category) ? "—" : Category);
+
+    [JsonIgnore]
+    public string PathDisplay => string.IsNullOrWhiteSpace(Path) ? "—" : Path;
+
+    [JsonIgnore]
+    public string LevelDisplay => Status switch
+    {
+        DetectionStatus.CheatDetected or DetectionStatus.HighRisk => "Найдено",
+        DetectionStatus.Suspicious or DetectionStatus.Unverified => "Подозрительно",
+        DetectionStatus.Clean => "Чисто",
+        _ => Status.ToString()
+    };
+
+    [JsonIgnore]
+    public string StatusBadgeKind => Status switch
+    {
+        DetectionStatus.CheatDetected or DetectionStatus.HighRisk => "Found",
+        DetectionStatus.Suspicious or DetectionStatus.Unverified => "Suspicious",
+        _ => "Clean"
+    };
 }
 
 public sealed class ScanReport
@@ -89,6 +125,15 @@ public sealed class ScanReport
 
     [JsonIgnore]
     public List<TimelineEvent> Timeline { get; set; } = [];
+
+    [JsonIgnore]
+    public int FoundInjectorsCount => Findings.Count(x => x.Status is DetectionStatus.CheatDetected or DetectionStatus.HighRisk);
+
+    [JsonIgnore]
+    public int SuspiciousFilesCount => Findings.Count(x => x.Status == DetectionStatus.Suspicious);
+
+    [JsonIgnore]
+    public string TimestampDisplay => (FinishedAt ?? StartedAt).ToLocalTime().ToString("dd.MM.yyyy HH:mm");
 }
 
 public sealed class ThreatDatabase

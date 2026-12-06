@@ -7,8 +7,9 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using System.Windows.Shapes;
+using System.Windows.Navigation;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using RSSChecker.Models;
 using RSSChecker.Scanning;
 using RSSChecker.Services;
@@ -20,12 +21,11 @@ public partial class MainWindow : Window
     readonly AppDataService store = new();
     readonly ObservableCollection<Finding> findings = [];
     readonly CancellationTokenSource lifetime = new();
-    readonly List<Snowflake> snowflakes = [];
-    readonly Stopwatch snowClock = new();
-    readonly Random rng = new();
 
     AppSettings settings = new();
+    List<ScanReport> historyEntries = [];
     ScanReport? latest;
+    ScanReport? selectedHistoryReport;
     ICollectionView? resultsView;
     CancellationTokenSource? scanCts;
     ScanContext? activeScanCtx;
@@ -34,19 +34,7 @@ public partial class MainWindow : Window
     bool scanning;
     bool fullMode;
     bool isRussian = true;
-    double lastSnowTime;
     string selectedPath = "";
-
-    sealed class Snowflake
-    {
-        public required Ellipse Shape { get; init; }
-        public double X { get; set; }
-        public double Y { get; set; }
-        public double SpeedY { get; init; }
-        public double SwayAmp { get; init; }
-        public double SwayFreq { get; init; }
-        public double Phase { get; init; }
-    }
 
     public MainWindow()
     {
@@ -55,12 +43,12 @@ public partial class MainWindow : Window
         resultsView = CollectionViewSource.GetDefaultView(findings);
         resultsView.Filter = FilterFinding;
         ResultsGrid.ItemsSource = resultsView;
+        HomeFindingsList.ItemsSource = findings;
 
         StateChanged += OnWindowStateChanged;
         Loaded += OnLoaded;
         Closed += (_, _) =>
         {
-            CompositionTarget.Rendering -= OnSnowFrame;
             scanCts?.Cancel();
             lifetime.Cancel();
         };
@@ -68,20 +56,16 @@ public partial class MainWindow : Window
 
     async void OnLoaded(object? sender, RoutedEventArgs e)
     {
-        InitSnow();
-        snowClock.Start();
-        CompositionTarget.Rendering += OnSnowFrame;
-
         settings = await store.LoadSettingsAsync();
         if (string.IsNullOrWhiteSpace(settings.Language))
             settings.Language = "Русский";
 
-        // Default to Russian for everyday users unless explicitly switched to English
         isRussian = settings.Language != "English";
         ApplyLanguage();
         UpdateNavHighlight(NavScanBtn);
         UpdateModeCards();
 
+        HistoryPathHint.Text = store.HistoryPath;
         await RefreshHistoryAsync();
     }
 
@@ -97,8 +81,8 @@ public partial class MainWindow : Window
         }
         else
         {
-            WindowFrame.Margin = new Thickness(12);
-            WindowFrame.CornerRadius = new CornerRadius(22);
+            WindowFrame.Margin = new Thickness(10);
+            WindowFrame.CornerRadius = new CornerRadius(12);
             MaxBtn.Content = "□";
         }
     }
@@ -108,96 +92,27 @@ public partial class MainWindow : Window
     void Maximize_Click(object sender, RoutedEventArgs e) =>
         WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
 
-    void Close_Click(object sender, RoutedEventArgs e)
+    void Close_Click(object sender, RoutedEventArgs e) => Close();
+
+    void AuthorLink_RequestNavigate(object sender, RequestNavigateEventArgs e)
     {
-        var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(160))
+        try
         {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn }
-        };
-        fade.Completed += (_, _) => Close();
-        WindowFrame.BeginAnimation(OpacityProperty, fade);
+            Process.Start(new ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch { }
+        e.Handled = true;
     }
 
     #endregion
 
-    #region Snowfall Engine
+    #region Navigation
 
-    void InitSnow()
-    {
-        SnowCanvas.Children.Clear();
-        snowflakes.Clear();
+    void NavScan_Click(object sender, RoutedEventArgs e) => Navigate(ScanPage, NavScanBtn);
+    void NavResults_Click(object sender, RoutedEventArgs e) => Navigate(ResultsPage, NavResultsBtn);
+    void NavHistory_Click(object sender, RoutedEventArgs e) => Navigate(HistoryPage, NavHistoryBtn);
 
-        double w = ActualWidth > 100 ? ActualWidth : 1180;
-        double h = ActualHeight > 100 ? ActualHeight : 780;
-
-        for (int i = 0; i < 58; i++)
-        {
-            double size = 2.0 + rng.NextDouble() * 3.8;
-            double opacity = 0.22 + (size - 2.0) / 3.8 * 0.52;
-
-            var flake = new Ellipse
-            {
-                Width = size,
-                Height = size,
-                Fill = new SolidColorBrush(Color.FromArgb((byte)(opacity * 255), 235, 244, 255)),
-                IsHitTestVisible = false
-            };
-
-            var sf = new Snowflake
-            {
-                Shape = flake,
-                X = rng.NextDouble() * w,
-                Y = rng.NextDouble() * h,
-                SpeedY = 18 + (size * 8.5) + rng.NextDouble() * 14,
-                SwayAmp = 8 + rng.NextDouble() * 16,
-                SwayFreq = 0.6 + rng.NextDouble() * 1.1,
-                Phase = rng.NextDouble() * Math.PI * 2
-            };
-
-            Canvas.SetLeft(flake, sf.X);
-            Canvas.SetTop(flake, sf.Y);
-            SnowCanvas.Children.Add(flake);
-            snowflakes.Add(sf);
-        }
-    }
-
-    void OnSnowFrame(object? sender, EventArgs e)
-    {
-        double now = snowClock.Elapsed.TotalSeconds;
-        double dt = Math.Min(now - lastSnowTime, 0.05);
-        lastSnowTime = now;
-        if (dt <= 0) return;
-
-        double w = SnowCanvas.ActualWidth;
-        double h = SnowCanvas.ActualHeight;
-        if (w <= 0 || h <= 0) return;
-
-        foreach (var sf in snowflakes)
-        {
-            sf.Y += sf.SpeedY * dt;
-            double x = sf.X + Math.Sin(now * sf.SwayFreq + sf.Phase) * sf.SwayAmp;
-
-            if (sf.Y > h + 8)
-            {
-                sf.Y = -8;
-                sf.X = rng.NextDouble() * w;
-                x = sf.X;
-            }
-
-            Canvas.SetLeft(sf.Shape, x);
-            Canvas.SetTop(sf.Shape, sf.Y);
-        }
-    }
-
-    #endregion
-
-    #region Navigation & Windows 11 Animations
-
-    void NavScan_Click(object sender, RoutedEventArgs e) => Navigate(ScanPage, ScanPageSlide, NavScanBtn);
-    void NavResults_Click(object sender, RoutedEventArgs e) => Navigate(ResultsPage, ResultsPageSlide, NavResultsBtn);
-    void NavHistory_Click(object sender, RoutedEventArgs e) => Navigate(HistoryPage, HistoryPageSlide, NavHistoryBtn);
-
-    void Navigate(FrameworkElement page, TranslateTransform slide, Button activeNav)
+    void Navigate(FrameworkElement page, Button activeNav)
     {
         UpdateNavHighlight(activeNav);
 
@@ -209,18 +124,18 @@ public partial class MainWindow : Window
 
         page.Visibility = Visibility.Visible;
         page.Opacity = 0;
-        slide.Y = 16;
-
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        page.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(240)) { EasingFunction = ease });
-        slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(16, 0, TimeSpan.FromMilliseconds(280)) { EasingFunction = ease });
+        page.BeginAnimation(OpacityProperty,
+            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            });
     }
 
     void UpdateNavHighlight(Button active)
     {
         var transparent = Brushes.Transparent;
-        var activeBg = (Brush)FindResource("GlassFillActive");
-        var activeBorder = (Brush)FindResource("GlassBorderBrush");
+        var activeBg = (Brush)FindResource("SurfaceActive");
+        var activeBorder = (Brush)FindResource("BorderHover");
         var textPrimary = (Brush)FindResource("TextPrimary");
         var textSecondary = (Brush)FindResource("TextSecondary");
 
@@ -237,27 +152,12 @@ public partial class MainWindow : Window
     {
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         Progress.BeginAnimation(ProgressBar.ValueProperty,
-            new DoubleAnimation(Progress.Value, target, TimeSpan.FromMilliseconds(360)) { EasingFunction = ease });
+            new DoubleAnimation(Progress.Value, target, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease });
         PercentText.Text = $"{Math.Round(target)}%";
     }
 
-    void StartScanPulse()
+    void StartScanTimer()
     {
-        var pulse = new DoubleAnimation(0.55, 1.0, TimeSpan.FromMilliseconds(850))
-        {
-            AutoReverse = true,
-            RepeatBehavior = RepeatBehavior.Forever,
-            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
-        };
-        StatusOrb.BeginAnimation(OpacityProperty, pulse);
-
-        ScanRing.Visibility = Visibility.Visible;
-        var spin = new DoubleAnimation(0, 360, TimeSpan.FromSeconds(1.4))
-        {
-            RepeatBehavior = RepeatBehavior.Forever
-        };
-        ScanRingRotate.BeginAnimation(RotateTransform.AngleProperty, spin);
-
         scanTickCount = 0;
         scanUiTimer?.Stop();
         scanUiTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
@@ -272,7 +172,7 @@ public partial class MainWindow : Window
                 "Проверяем файлы и подписи…",
                 "Анализируем запущенные процессы…",
                 "Ищем следы в Prefetch и реестре…",
-                "Сверяем сигнатуры читов…"
+                "Сверяем сигнатуры инжекторов…"
             ];
             string[] enPhrases =
             [
@@ -280,7 +180,7 @@ public partial class MainWindow : Window
                 "Verifying files and signatures…",
                 "Analyzing running processes…",
                 "Checking Prefetch and registry traces…",
-                "Matching cheat signatures…"
+                "Matching injector signatures…"
             ];
 
             int checkedNow = activeScanCtx.Report.ObjectsChecked;
@@ -293,25 +193,14 @@ public partial class MainWindow : Window
                 var list = isRussian ? ruPhrases : enPhrases;
                 int idx = (scanTickCount / 7) % list.Length;
                 ProtectionText.Text = list[idx];
-                ProtectionText.Opacity = 0.45;
-                ProtectionText.BeginAnimation(OpacityProperty,
-                    new DoubleAnimation(0.45, 1.0, TimeSpan.FromMilliseconds(280))
-                    {
-                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-                    });
             }
         };
         scanUiTimer.Start();
     }
 
-    void StopScanPulse()
+    void StopScanTimer()
     {
         scanUiTimer?.Stop();
-        StatusOrb.BeginAnimation(OpacityProperty, null);
-        StatusOrb.Opacity = 1.0;
-
-        ScanRingRotate.BeginAnimation(RotateTransform.AngleProperty, null);
-        ScanRing.Visibility = Visibility.Collapsed;
     }
 
     #endregion
@@ -334,10 +223,10 @@ public partial class MainWindow : Window
 
     void UpdateModeCards()
     {
-        var activeBg = (Brush)FindResource("GlassFillActive");
-        var normalBg = (Brush)FindResource("GlassFill");
+        var activeBg = (Brush)FindResource("SurfaceActive");
+        var normalBg = (Brush)FindResource("AppBgSecondary");
         var accent = (Brush)FindResource("Accent");
-        var normalBorder = (Brush)FindResource("GlassBorderBrush");
+        var normalBorder = (Brush)FindResource("Border");
 
         QuickModeCard.Background = !fullMode ? activeBg : normalBg;
         QuickModeCard.BorderBrush = !fullMode ? accent : normalBorder;
@@ -383,7 +272,7 @@ public partial class MainWindow : Window
         LastScanText.Text = isRussian ? "Пожалуйста, подождите немного" : "Please wait a moment";
         PhaseText.Text = isRussian ? "Подготовка…" : "Preparing…";
         ScanActionBtn.Content = isRussian ? "Остановить" : "Stop scan";
-        StartScanPulse();
+        StartScanTimer();
 
         try
         {
@@ -426,6 +315,7 @@ public partial class MainWindow : Window
                     await Dispatcher.InvokeAsync(() =>
                     {
                         SyncFindingsSorted(latest.Findings);
+                        UpdateEmptyState();
                         AnimateProgress((i + 1) * 100.0 / scanners.Length);
                     });
                 }
@@ -439,20 +329,20 @@ public partial class MainWindow : Window
             await RefreshOverviewAsync();
 
             PhaseText.Text = isRussian ? "Проверка завершена" : "Scan complete";
-            int threats = latest.Findings.Count(x => x.Status is DetectionStatus.CheatDetected or DetectionStatus.HighRisk);
-            int suspicious = latest.Findings.Count(x => x.Status == DetectionStatus.Suspicious);
+            int injectors = latest.FoundInjectorsCount;
+            int suspicious = latest.SuspiciousFilesCount;
 
-            if (threats == 0 && suspicious == 0)
+            if (injectors == 0 && suspicious == 0)
             {
                 StatusIcon.Text = "✓";
-                ProtectionText.Text = isRussian ? "Угроз не обнаружено" : "No threats found";
+                ProtectionText.Text = isRussian ? "Инжекторы не обнаружены" : "No injectors found";
             }
             else
             {
                 StatusIcon.Text = "!";
                 ProtectionText.Text = isRussian
-                    ? $"Обнаружено: угроз — {threats}, подозрительных — {suspicious}"
-                    : $"Found: {threats} threat(s), {suspicious} suspicious";
+                    ? $"Найдено инжекторов: {injectors} · Подозрительных: {suspicious}"
+                    : $"Injectors found: {injectors} · Suspicious: {suspicious}";
                 ViewResultsBtn.Visibility = Visibility.Visible;
             }
         }
@@ -470,7 +360,7 @@ public partial class MainWindow : Window
         }
         finally
         {
-            StopScanPulse();
+            StopScanTimer();
             scanning = false;
             ScanActionBtn.Content = isRussian ? "Начать проверку" : "Start scan";
         }
@@ -519,7 +409,7 @@ public partial class MainWindow : Window
     {
         if (item is not Finding f) return false;
         string q = SearchBox?.Text?.Trim() ?? "";
-        if (q.Length > 0 && !$"{f.Name} {f.Path} {f.Category} {f.Sha256} {f.DetectedTool}".Contains(q, StringComparison.OrdinalIgnoreCase))
+        if (q.Length > 0 && !$"{f.Name} {f.Path} {f.Category} {f.Sha256} {f.DetectedTool} {f.Source}".Contains(q, StringComparison.OrdinalIgnoreCase))
             return false;
 
         string status = (StatusFilter?.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "";
@@ -529,14 +419,23 @@ public partial class MainWindow : Window
         return status.Equals(f.StatusDisplay, StringComparison.OrdinalIgnoreCase);
     }
 
+    void HomeFinding_Selected(object sender, SelectionChangedEventArgs e)
+    {
+        if (HomeFindingsList.SelectedItem is not Finding f) return;
+        HomeFindingsList.SelectedItem = null;
+        Navigate(ResultsPage, NavResultsBtn);
+        ResultsGrid.SelectedItem = f;
+        ResultsGrid.ScrollIntoView(f);
+    }
+
     void Finding_Selected(object sender, SelectionChangedEventArgs e)
     {
         if (ResultsGrid.SelectedItem is not Finding f) return;
         selectedPath = f.Path;
-        DetailName.Text = string.IsNullOrWhiteSpace(f.DetectedTool) ? f.Name : $"{f.Name} ({f.DetectedTool})";
-        DetailStatus.Text = $"{f.StatusDisplay} · Риск: {f.RiskScore}/100";
-        DetailCategory.Text = f.Category;
-        DetailPath.Text = string.IsNullOrWhiteSpace(f.Path) ? "—" : f.Path;
+        DetailName.Text = f.InjectorDisplayName;
+        DetailStatus.Text = $"{f.LevelDisplay} ({f.StatusDisplay}) · Риск: {f.RiskScore}/100";
+        DetailCategory.Text = $"{f.Category} · {f.SourceDisplay}";
+        DetailPath.Text = f.PathDisplay;
         DetailSignature.Text = f.Signature;
         DetailHash.Text = string.IsNullOrWhiteSpace(f.Sha256) ? "Не вычислен" : f.Sha256;
         DetailReason.Text = f.Reason;
@@ -545,12 +444,6 @@ public partial class MainWindow : Window
         OpenFolderBtn.IsEnabled = !string.IsNullOrWhiteSpace(f.Path) && (File.Exists(f.Path) || Directory.Exists(f.Path));
 
         DetailColumn.Width = new GridLength(360);
-        DetailPanel.Opacity = 0;
-        DetailPanel.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220))
-            {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-            });
     }
 
     void CloseDetails_Click(object sender, RoutedEventArgs e) => DetailColumn.Width = new GridLength(0);
@@ -574,29 +467,148 @@ public partial class MainWindow : Window
         try
         {
             Directory.CreateDirectory(settings.ReportDirectory);
-            string path = System.IO.Path.Combine(settings.ReportDirectory, $"RSS-Scan-{DateTime.Now:yyyyMMdd-HHmmss}.html");
+            string path = Path.Combine(settings.ReportDirectory, $"RSS-Scan-{DateTime.Now:yyyyMMdd-HHmmss}.html");
             await ReportExport.HtmlAsync(latest, path);
             Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, ex.Message, "RSS", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, ex.Message, "RSS Checker", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    void HistoryItem_Selected(object sender, SelectionChangedEventArgs e)
+    {
+        if (HistoryList.SelectedItem is not ScanReport r)
+        {
+            selectedHistoryReport = null;
+            HistoryDetailPanel.Visibility = Visibility.Collapsed;
+            HistoryDetailPlaceholder.Visibility = Visibility.Visible;
+            return;
+        }
+
+        selectedHistoryReport = r;
+        HistoryDetailMode.Text = string.IsNullOrWhiteSpace(r.Mode) ? "Проверка" : r.Mode;
+        HistoryDetailDate.Text = r.TimestampDisplay;
+        HistoryDetailInjectors.Text = r.FoundInjectorsCount.ToString();
+        HistoryDetailSuspicious.Text = r.SuspiciousFilesCount.ToString();
+        HistoryDetailObjects.Text = isRussian
+            ? $"Проверено объектов: {r.ObjectsChecked:N0}"
+            : $"Objects checked: {r.ObjectsChecked:N0}";
+
+        var sorted = r.Findings
+            .OrderBy(f => f.StatusSortOrder)
+            .ThenByDescending(f => f.RiskScore)
+            .ToList();
+
+        HistoryDetailFindings.ItemsSource = sorted;
+        HistoryDetailFindingsEmpty.Visibility = sorted.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        HistoryDetailPanel.Visibility = Visibility.Visible;
+        HistoryDetailPlaceholder.Visibility = Visibility.Collapsed;
+    }
+
+    void HistoryOpenInResults_Click(object sender, RoutedEventArgs e)
+    {
+        if (selectedHistoryReport == null) return;
+        latest = selectedHistoryReport;
+        SyncFindingsSorted(latest.Findings);
+        UpdateEmptyState();
+        Navigate(ResultsPage, NavResultsBtn);
+    }
+
+    async void ClearHistory_Click(object sender, RoutedEventArgs e)
+    {
+        if (historyEntries.Count == 0) return;
+
+        string msg = isRussian
+            ? "Вы уверены, что хотите полностью очистить историю проверок?"
+            : "Are you sure you want to clear all scan history?";
+        string title = isRussian ? "Очистка истории" : "Clear History";
+
+        if (MessageBox.Show(this, msg, title, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+
+        await store.ClearHistoryAsync();
+        selectedHistoryReport = null;
+        HistoryDetailPanel.Visibility = Visibility.Collapsed;
+        HistoryDetailPlaceholder.Visibility = Visibility.Visible;
+        await RefreshHistoryAsync();
+    }
+
+    async void ExportHistoryTxt_Click(object sender, RoutedEventArgs e)
+    {
+        if (historyEntries.Count == 0 && selectedHistoryReport == null) return;
+
+        var dlg = new SaveFileDialog
+        {
+            Filter = "Текстовый файл (*.txt)|*.txt",
+            DefaultExt = ".txt",
+            FileName = $"RSS-History-{DateTime.Now:yyyyMMdd-HHmmss}.txt"
+        };
+
+        if (dlg.ShowDialog(this) != true) return;
+
+        try
+        {
+            if (selectedHistoryReport != null)
+                await ReportExport.TxtAsync(selectedHistoryReport, dlg.FileName);
+            else
+                await ReportExport.HistoryTxtAsync(historyEntries, dlg.FileName);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "RSS Checker", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    async void ExportHistoryJson_Click(object sender, RoutedEventArgs e)
+    {
+        if (historyEntries.Count == 0 && selectedHistoryReport == null) return;
+
+        var dlg = new SaveFileDialog
+        {
+            Filter = "JSON файл (*.json)|*.json",
+            DefaultExt = ".json",
+            FileName = $"RSS-History-{DateTime.Now:yyyyMMdd-HHmmss}.json"
+        };
+
+        if (dlg.ShowDialog(this) != true) return;
+
+        try
+        {
+            if (selectedHistoryReport != null)
+                await ReportExport.JsonAsync(selectedHistoryReport, dlg.FileName);
+            else
+                await ReportExport.HistoryJsonAsync(historyEntries, dlg.FileName);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "RSS Checker", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
     async Task RefreshHistoryAsync()
     {
-        var h = await store.LoadHistoryAsync();
-        HistoryList.ItemsSource = h;
-        HistoryEmpty.Visibility = h.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        latest ??= h.FirstOrDefault();
+        historyEntries = await store.LoadHistoryAsync();
+        HistoryList.ItemsSource = historyEntries;
+        HistoryEmpty.Visibility = historyEntries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        latest ??= historyEntries.FirstOrDefault();
+
+        if (latest != null && findings.Count == 0 && !scanning)
+        {
+            SyncFindingsSorted(latest.Findings);
+            UpdateEmptyState();
+        }
+
+        if (historyEntries.Count > 0 && HistoryList.SelectedItem == null)
+            HistoryList.SelectedIndex = 0;
+
         await RefreshOverviewAsync();
     }
 
     async Task RefreshOverviewAsync()
     {
-        var h = await store.LoadHistoryAsync();
-        var r = latest ?? h.FirstOrDefault();
+        var r = latest ?? historyEntries.FirstOrDefault();
         if (r == null)
         {
             ObjectsValue.Text = "—";
@@ -606,11 +618,11 @@ public partial class MainWindow : Window
         }
 
         ObjectsValue.Text = r.ObjectsChecked.ToString("N0");
-        ConfirmedValue.Text = r.Findings.Count(x => x.Status is DetectionStatus.CheatDetected or DetectionStatus.HighRisk).ToString();
-        ReviewValue.Text = r.Findings.Count(x => x.Status == DetectionStatus.Suspicious).ToString();
+        ConfirmedValue.Text = r.FoundInjectorsCount.ToString();
+        ReviewValue.Text = r.SuspiciousFilesCount.ToString();
         LastScanText.Text = isRussian
-            ? $"Последняя проверка: {r.FinishedAt:g} · {r.Mode}"
-            : $"Last scan: {r.FinishedAt:g} · {r.Mode}";
+            ? $"Последняя проверка: {r.TimestampDisplay} · {r.Mode}"
+            : $"Last scan: {r.TimestampDisplay} · {r.Mode}";
     }
 
     void UpdateEmptyState()
@@ -619,6 +631,9 @@ public partial class MainWindow : Window
         int count = resultsView?.Cast<object>().Count() ?? 0;
         ResultCount.Text = isRussian ? $"Найдено: {count}" : $"{count} result(s)";
         ResultsEmpty.Visibility = count > 0 ? Visibility.Collapsed : Visibility.Visible;
+
+        if (HomeFindingsEmpty != null)
+            HomeFindingsEmpty.Visibility = findings.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     async void Lang_Click(object sender, RoutedEventArgs e)
@@ -642,7 +657,7 @@ public partial class MainWindow : Window
         {
             ProtectionText.Text = isRussian ? "Готово к проверке" : "Ready to scan";
             if (latest == null)
-                LastScanText.Text = isRussian ? "Выберите режим и нажмите кнопку ниже" : "Choose a mode and click below to start";
+                LastScanText.Text = isRussian ? "Выберите режим и нажмите кнопку справа" : "Choose a mode and click Start";
             PhaseText.Text = isRussian ? "Ожидание запуска" : "Ready";
             ScanActionBtn.Content = isRussian ? "Начать проверку" : "Start scan";
         }
@@ -661,12 +676,16 @@ public partial class MainWindow : Window
 
         ViewResultsBtn.Content = isRussian ? "Открыть результаты" : "View results";
 
-        StatCheckedLabel.Text = isRussian ? "ПРОВЕРЕНО" : "CHECKED";
-        StatCheckedSub.Text = isRussian ? "объектов в системе" : "objects scanned";
-        StatConfirmedLabel.Text = isRussian ? "НАЙДЕНО УГРОЗ" : "THREATS";
-        StatConfirmedSub.Text = isRussian ? "подтверждённые совпадения" : "confirmed matches";
-        StatReviewLabel.Text = isRussian ? "ТРЕБУЕТ ВНИМАНИЯ" : "NEEDS REVIEW";
-        StatReviewSub.Text = isRussian ? "подозрительные объекты" : "suspicious items";
+        StatCheckedLabel.Text = isRussian ? "Проверено объектов:" : "Objects checked:";
+        StatConfirmedLabel.Text = isRussian ? "Найдено инжекторов:" : "Injectors found:";
+        StatReviewLabel.Text = isRussian ? "Подозрительные файлы:" : "Suspicious files:";
+        StatReviewSub.Text = isRussian ? "требуют ручной проверки" : "need manual review";
+
+        HomeFindingsTitle.Text = isRussian ? "Обнаруженные элементы" : "Detected items";
+        HomeFindingsHint.Text = isRussian ? "Нажмите на элемент для подробностей" : "Click an item for details";
+        HomeFindingsEmpty.Text = isRussian
+            ? "Список пуст. Запустите проверку или выберите запись в истории."
+            : "List is empty. Run a scan or pick a record from history.";
 
         ResultsTitle.Text = isRussian ? "Результаты проверки" : "Scan Results";
         ResultsSubtitle.Text = isRussian ? "Нажмите на строку, чтобы посмотреть подробности." : "Click any item to view details.";
@@ -678,20 +697,25 @@ public partial class MainWindow : Window
         if (StatusFilter.Items[0] is ComboBoxItem allItem)
             allItem.Content = isRussian ? "Все статусы" : "All statuses";
 
-        ResultsGrid.Columns[0].Header = isRussian ? "Статус" : "Status";
+        ResultsGrid.Columns[0].Header = isRussian ? "Уровень" : "Level";
         ResultsGrid.Columns[1].Header = isRussian ? "Риск" : "Risk";
-        ResultsGrid.Columns[2].Header = isRussian ? "Название" : "Name";
-        ResultsGrid.Columns[3].Header = isRussian ? "Подпись" : "Signature";
+        ResultsGrid.Columns[2].Header = isRussian ? "Инжектор" : "Injector";
+        ResultsGrid.Columns[3].Header = isRussian ? "Источник сигнала" : "Signal source";
         ResultsGrid.Columns[4].Header = isRussian ? "Путь" : "Path";
 
         DetailHeader.Text = isRussian ? "Подробности" : "Details";
         DetailPathLabel.Text = isRussian ? "ПУТЬ" : "PATH";
-        DetailReasonLabel.Text = isRussian ? "ПОЧЕМУ ЭТО ОТМЕЧЕНО" : "REASON";
+        DetailReasonLabel.Text = isRussian ? "ПРИЧИНА ОБНАРУЖЕНИЯ" : "REASON";
         OpenFolderBtn.Content = isRussian ? "Открыть в проводнике" : "Open in Explorer";
 
         HistoryTitle.Text = isRussian ? "История проверок" : "Scan History";
-        HistorySubtitle.Text = isRussian ? "Недавние проверки на этом устройстве." : "Recent scans on this device.";
+        HistorySubtitle.Text = isRussian ? "Выберите проверку из списка, чтобы открыть детальный отчёт." : "Select a scan from the list to view its details.";
         HistoryEmpty.Text = isRussian ? "Пока нет сохранённых проверок." : "No saved scans yet.";
+        ExportHistoryTxtBtn.Content = isRussian ? "Экспорт в .txt" : "Export .txt";
+        ExportHistoryJsonBtn.Content = isRussian ? "Экспорт в .json" : "Export .json";
+        ClearHistoryBtn.Content = isRussian ? "Очистить историю" : "Clear history";
+        HistoryOpenInResultsBtn.Content = isRussian ? "Открыть в таблице" : "Open in table";
+        HistoryDetailPlaceholder.Text = isRussian ? "Выберите проверку слева, чтобы просмотреть её детали." : "Select a scan on the left to view its details.";
 
         UpdateEmptyState();
     }
