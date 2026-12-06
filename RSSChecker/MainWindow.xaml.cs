@@ -393,6 +393,7 @@ public partial class MainWindow : Window
                 ? [
                     new ProcessScanner(settings.Exclusions),
                     new FileSystemScanner(true, settings.Exclusions, settings.ScanSensitivity),
+                    new RobloxExecutorScanner(true, settings.Exclusions),
                     new PersistenceScanner(),
                     new GameIntegrityScanner(),
                     new SecurityArtifactsScanner()
@@ -400,6 +401,7 @@ public partial class MainWindow : Window
                 : [
                     new ProcessScanner(settings.Exclusions),
                     new FileSystemScanner(false, settings.Exclusions, settings.ScanSensitivity),
+                    new RobloxExecutorScanner(false, settings.Exclusions),
                     new PersistenceScanner(),
                     new SecurityArtifactsScanner()
                   ];
@@ -485,6 +487,7 @@ public partial class MainWindow : Window
             "Game Integrity" => "Проверка целостности",
             "Security Artifacts" => "Проверка системных следов",
             "Traces & artifacts" => "Проверка следов запуска",
+            "Roblox executors" => "Проверка Roblox-инжекторов",
             _ => name
         };
     }

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace RSSChecker.Models;
 
 public enum RiskLevel { Clean, Low, Medium, High, Critical }
@@ -75,6 +77,18 @@ public sealed class ScanReport
     public int ObjectsChecked { get; set; }
     public List<Finding> Findings { get; set; } = [];
     public List<string> Notes { get; set; } = [];
+
+    [JsonIgnore]
+    public UsnAnalysisResult? UsnResult { get; set; }
+
+    [JsonIgnore]
+    public List<ServiceAuditEntry> ServicesAudit { get; set; } = [];
+
+    [JsonIgnore]
+    public List<EventLogFindingEntry> EventLogFindings { get; set; } = [];
+
+    [JsonIgnore]
+    public List<TimelineEvent> Timeline { get; set; } = [];
 }
 
 public sealed class ThreatDatabase
